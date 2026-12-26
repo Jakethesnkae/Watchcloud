@@ -1071,6 +1071,13 @@ func TestEverything(t *testing.T) {
 			t.Errorf("%+v: subtitles from %+v", c, play.Subs)
 		}
 	}
+	// Android's leaves styled subtitles to the page. The picture ones and those in files of their own are fine.
+	for sub, own := range map[string]bool{"": true, "12": true, "13": false, "15": true} {
+		play, err := p.Play(t.Context(), Want{ID: "7", Sub: sub, Can: []string{"everything", "simple subtitles"}, Draw: true})
+		if err != nil || (play.Pick != nil) != own {
+			t.Errorf("subtitles %q on Android: %v, %+v", sub, err, play)
+		}
+	}
 	w.refuse = true
 	if play, err := p.Play(t.Context(), Want{ID: "7", Can: []string{"everything"}}); err != nil || play.How != "convert" || play.Why != "Not enough bandwidth" {
 		t.Errorf("a refused original: %v, %+v", err, play)

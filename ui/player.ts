@@ -16,16 +16,19 @@ const CAN = (() => {
 const DRAWS = !!document.fullscreenEnabled && !!window.OffscreenCanvas && !!window.WebAssembly && "requestVideoFrameCallback" in video
 const HOW: Record<string, string> = {original: "Original", copy: "Copied", convert: "Converted"}
 
-const ask = (source: Source, plain?: boolean) => api<Play>(source.room ? "/api/room/play" : "/api/play", {...source, quality: prefs.quality || 0, ...(plain ? {} : {can: OWN ? [...CAN, "everything"] : CAN, draw: DRAWS})})
+let spare = ""   // what Android's own player couldn't show, so the page does
+const ask = (source: Source, plain?: boolean) => api<Play>(source.room ? "/api/room/play" : "/api/play", {...source, quality: prefs.quality || 0, ...(plain ? {} : {can: !OWN || EXO && spare === JSON.stringify(source) ? CAN : [...CAN, "everything", ...(EXO ? ["simple subtitles"] : [])], draw: DRAWS})})
+// Whether the app's own player shows it. The one on Android only takes originals.
+const byApp = (p: Play) => !!OWN && (!EXO || !!p.pick)
 
 // ---------- straight from the media server
 // Video comes from the person's own Plex, Jellyfin, Emby or Silo when this browser can get to it, and otherwise through Binjy.
 const reached = new Map<string, Promise<boolean>>()
 // Something in between can be wrong for a moment, so a server that couldn't be used directly gets another chance later.
 const roundabout = (address: string) => { const {origin} = new URL(address), no = Promise.resolve(false); reached.set(origin, no); setTimeout(() => { if (reached.get(origin) === no) reached.delete(origin) }, 600000) }
-function reachable(address: string) {
+function reachable(address: string, app = false) {
   const {origin, protocol} = new URL(address)
-  if (OWN) return reached.get(origin) ?? Promise.resolve(true)   // not a browser, so it just tries
+  if (app) return reached.get(origin) ?? Promise.resolve(true)   // not a browser, so it just tries
   if (location.protocol === "https:" && protocol !== "https:") return Promise.resolve(false)   // browsers refuse to mix the two
   if (!reached.has(origin)) reached.set(origin, fetch(origin, {mode: "no-cors", cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(4000)}).then(() => true, () => false))
   return reached.get(origin)!
@@ -37,14 +40,14 @@ const tell = () => play && api("/api/ping/" + play.play, place()).catch(() => {}
 const forget = (p?: Play | null, at: object = {}) => p && fetch("/api/stop/" + p.play, {method: "POST", keepalive: true, headers: {"Content-Type": "application/json"}, body: JSON.stringify(at)}).catch(() => {})
 
 // Opens a file for our own engine, already at the place where it will start.
-const openIt = async (p: Play, at: number) => { const f = await openFile(new URL(p.direct && await reachable(p.direct) ? p.direct : p.url, location.href).href, p.sound!.track, at, p.sound!.codec, p.inside); f.ready(at).catch(() => {}); return f }
+const openIt = async (p: Play, at: number) => { const f = await openFile(new URL(p.direct && await reachable(p.direct, byApp(p)) ? p.direct : p.url, location.href).href, p.sound!.track, at, p.sound!.codec, p.inside); f.ready(at).catch(() => {}); return f }
 
 // Settles how a title will play while its page is still being read, so pressing Play starts it at once.
 // It only asks: the server doesn't open or convert anything until the player does.
 let ready: {key: string, made: number, answer: Promise<Play | null>} | null = null
 function prepare(source: Source, at = 0) {
   unprepare()
-  ready = {key: JSON.stringify(source), made: performance.now(), answer: ask(source).then(p => { if (p.sound) (p.file = openIt(p, at)).catch(() => {}); else if (p.direct) reachable(p.direct); return p }).catch(() => null)}
+  ready = {key: JSON.stringify(source), made: performance.now(), answer: ask(source).then(p => { if (p.sound) (p.file = openIt(p, at)).catch(() => {}); else if (p.direct) reachable(p.direct, byApp(p)); return p }).catch(() => null)}
 }
 function unprepare() { ready?.answer.then(p => { p?.file?.then(f => f.close(), () => {}); forget(p) }); ready = null }
 function take(source: Source) {
@@ -67,7 +70,7 @@ async function openPlayer(title: string, source: Source, start = 0, item?: Item)
   await begin(source, start, false, answer)
   if (!room) video.play().catch(() => {})
 }
-let failed = {key: "", at: 0}, playOwn = (_: Loading) => {}   // set by mpv.ts
+let failed = {key: "", at: 0}, own = false, playOwn = (_: Loading) => {}, useOwn = (_: boolean) => {}   // set by mpv.ts; own: the app's player has the picture now
 let starting = 0   // where the video that's still loading will start
 const whereNow = () => video.readyState ? video.currentTime : starting
 const trouble = (e: Error) => ({route: e instanceof TypeError || /^HTTP|cut off/.test(e.message), hopeless: e.message === TOO_LARGE})
@@ -75,9 +78,9 @@ async function begin(source: Source, start: number, plain?: boolean, answer?: Pr
   const mine = session
   starting = start
   const p = await answer ?? await ask(source, plain)
-  const direct = !!p.direct && await reachable(p.direct), from = direct ? p.direct! : p.url
+  const direct = !!p.direct && await reachable(p.direct, byApp(p)), from = direct ? p.direct! : p.url
   if (mine !== session) { p.file?.then(f => f.close(), () => {}); return forget(p) }
-  play = p
+  play = p; useOwn(byApp(p))
   if (p.why) toast(`Your media server didn't allow the original (${p.why}), so it is converting it.`)
   let retries = 3
   // What to do when it stops: the same once more, then around a connection that doesn't work, then a plain conversion that plays everywhere.
@@ -86,20 +89,22 @@ async function begin(source: Source, start: number, plain?: boolean, answer?: Pr
     const at = whereNow() || start, on = !video.paused || !!video.error || video.readyState < 1   // a failure pauses by itself
     const key = JSON.stringify(source), before = failed.key === key && performance.now() - failed.at < 60000, went = video.readyState > 0
     failed = {key, at: performance.now()}
-    const again = (went || !!OWN) && !before && !why.hopeless   // mpv opens nearly everything, so it gets a second try even if it never started
-    const around = !again && direct && (!!why.route || !!plain)
-    if (!again && !around && plain) return playerFail(Error(text))
+    const aside = own && EXO && !went && !why.route
+    const again = !aside && (went || own) && !before && !why.hopeless   // mpv opens nearly everything, so it gets a second try even if it never started
+    const around = !again && !aside && direct && (!!why.route || !!plain)
+    if (aside) { spare = key; console.info("the page plays it instead:", video.error?.message) }
+    if (!again && !around && !aside && plain) return playerFail(Error(text))
     if (around) roundabout(from)
-    if (OWN && !again && !around) toast(`The original didn't open${video.error?.message ? ` (${video.error.message})` : ""}, so your server is converting it. Quality and HDR are lower.`)
+    if (own && !again && !around && !aside) toast(`The original didn't open${video.error?.message ? ` (${video.error.message})` : ""}, so your server is converting it. Quality and HDR are lower.`)
     unload(); box.classList.add("busy"); pressed = performance.now()
-    begin(source, at, again || around ? plain : true).then(() => { if (!room && on) video.play().catch(() => {}) }).catch(playerFail)
+    begin(source, at, again || around || aside ? plain : true).then(() => { if (!room && on) video.play().catch(() => {}) }).catch(playerFail)
   }
   p.broken = broken
-  video.onerror = () => { if ((OWN || video.getAttribute("src")) && !hls) arrives().then(ok => broken("This browser can't play the video.", {route: !ok})) }
+  video.onerror = () => { if ((own || video.getAttribute("src")) && !hls) (own && EXO ? Promise.resolve(video.error?.code !== 2) : arrives()).then(ok => broken("This browser can't play the video.", {route: !ok})) }
   // Whether the file can be fetched at all, or only can't be shown. Only the first is a reason to go around.
   const arrives = () => fetch(from, {headers: {Range: "bytes=0-0"}, cache: "no-store", signal: AbortSignal.timeout(5000)}).then(r => { r.body?.cancel(); return r.ok }, () => false)
   let words: Words | undefined
-  if (OWN) {
+  if (own) {
     const whole = (path: string) => new URL(path, location.href).href
     playOwn({url: whole(from), start, pick: p.pick, subs: p.subs ? whole(`/play/${p.play}/-/subs`) : undefined})
   } else if (p.sound) {
@@ -132,7 +137,7 @@ async function begin(source: Source, start: number, plain?: boolean, answer?: Pr
     if (play === p) $("how").textContent = `${HOW[p.how] ?? ""}, ${((performance.now() - pressed) / 1000).toFixed(1)} s to start${direct ? ", direct" : ""}`
     dressBar(); tell()
   }, {once: true})
-  if (p.subs && !OWN) draws(p, words).catch(e => { console.warn("subtitles", e); if (play === p) broken("The subtitles couldn't be shown.") })
+  if (p.subs && (!own || EXO)) draws(p, words).catch(e => { console.warn("subtitles", e); if (play === p) broken("The subtitles couldn't be shown.") })
   pinger = setInterval(tell, 10000)
 }
 // Lets go of the video but stays in the player.
@@ -377,7 +382,7 @@ function measure() {
   const stats = $("stats"), on = !!prefs.stats && !box.hidden && !!play
   stats.hidden = !on; stats.classList.toggle("fades", prefs.statsHide !== false)
   if (!on) return
-  if (OWN) { stats.textContent = [$("how").textContent, video.videoWidth ? `${video.videoWidth} × ${video.videoHeight}` : "", aboutOwn()].filter(Boolean).join("\n"); return }
+  if (own) { stats.textContent = [$("how").textContent, video.videoWidth ? `${video.videoWidth} × ${video.videoHeight}` : "", aboutOwn()].filter(Boolean).join("\n"); return }
   const q = video.getVideoPlaybackQuality?.(), at = video.currentTime
   let ahead = 0
   for (let i = 0; i < video.buffered.length; i++) if (video.buffered.start(i) <= at + .1 && video.buffered.end(i) > at) ahead = video.buffered.end(i) - at

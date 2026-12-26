@@ -64,6 +64,17 @@ func screenName(device string) (on, name string) {
 
 func (w Want) can(format string) bool { return slices.Contains(w.Can, format) }
 
+// plain says whether these subtitles are too much for the app's own player: Android's leaves out most of what styled ones ask for.
+func (w Want) plain(codec string) bool {
+	return w.can("simple subtitles") && (codec == "ass" || codec == "ssa")
+}
+
+// page is the same wish for the page's own player.
+func (w Want) page() Want {
+	w.Can = slices.DeleteFunc(slices.Clone(w.Can), func(f string) bool { return f == "everything" })
+	return w
+}
+
 // among keeps the formats this browser can play.
 func (w Want) among(always string, formats ...string) string {
 	for _, f := range formats {
@@ -769,7 +780,9 @@ func (p *Plex) Play(ctx context.Context, w Want) (*Play, error) {
 				}
 			case t.StreamType == 3:
 				texts++
-				if id == w.Sub {
+				if id == w.Sub && w.plain(t.Codec) {
+					return p.Play(ctx, w.page())
+				} else if id == w.Sub {
 					play.Pick.Sub = texts
 				}
 			}
@@ -1338,6 +1351,9 @@ func (e *EmbyFamily) Play(ctx context.Context, w Want) (*Play, error) {
 	source := info.MediaSources[0]
 	play := &Play{Session: info.PlaySessionID}
 	for _, t := range source.MediaStreams {
+		if w.can("everything") && t.Type == "Subtitle" && t.Index == sub && !t.IsExternal && w.plain(t.Codec) {
+			return e.Play(ctx, w.page())
+		}
 		if w.Draw && t.Type == "Subtitle" && t.Index == sub && t.DeliveryMethod == "External" && strings.HasPrefix(t.DeliveryURL, "/") {
 			play.Subs = &Subtitles{URL: e.URL + t.DeliveryURL, Stream: -1, Styled: t.Codec == "ass" || t.Codec == "ssa"}
 			for _, a := range source.MediaAttachments {
