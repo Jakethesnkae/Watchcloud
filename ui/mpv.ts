@@ -126,8 +126,9 @@ if (OWN) {
   aboutOwn = () => {
     const hdr = (g?: string) => g === "pq" || g === "hlg", film = hdr(info["video-params"]?.gamma), out = hdr(info["video-target-params"]?.gamma), sound = info["audio-out-params"], codec = info["audio-codec-name"]
     const kind = info["video-params"]?.colormatrix === "dolbyvision" ? "Dolby Vision" : film ? "HDR" : ""
-    return [`${Math.round(info["estimated-vf-fps"] ?? info["container-fps"] ?? 0)} frames a second, ${info["frame-drop-count"] ?? 0} dropped`, info["screen-hz"] ? `Screen at ${info["screen-hz"]} Hz` : "", `${Math.max(0, s.loaded - now()).toFixed(0)} s loaded ahead`,
-      kind && (out ? kind + ", sent to the screen as HDR" : kind + ", fitted to a normal screen"), codec ? `${codec.toUpperCase()} sound, ${/^spdif/.test(sound?.format ?? "") ? "sent to the receiver as it is" : `${sound?.["channel-count"] ?? "?"} channels`}` : "",
+    const fps = Math.round(info["estimated-vf-fps"] ?? info["container-fps"] ?? 0)
+    return [`${fps ? `${fps} frames a second, ` : ""}${info["frame-drop-count"] ?? 0} dropped${fps ? "" : " frames"}`, info["screen-hz"] ? `Screen at ${info["screen-hz"]} Hz` : "", `${Math.max(0, s.loaded - now()).toFixed(0)} s loaded ahead`,
+      kind && (out ? kind + ", sent to the screen as HDR" : kind + ", fitted to a normal screen"), codec ? `${codec.replace(/^mp4a.*/, "aac").replace(/^vnd\./, "").toUpperCase()} sound, ${/^spdif/.test(sound?.format ?? "") ? "sent to the receiver as it is" : `${sound?.["channel-count"] ?? "?"} channels`}` : "",
       EXO ? "ExoPlayer" : `mpv, ${info["hwdec-current"] && info["hwdec-current"] !== "no" ? "on the graphics card" : "on the processor"}`].filter(Boolean).join("\n")
   }
 }
